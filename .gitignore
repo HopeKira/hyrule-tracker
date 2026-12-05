@@ -28,6 +28,7 @@ coverage/
 src-tauri/target/
 src-tauri/binaries/sidecar.cjs
 src-tauri/gen/
+tauri-release/
 
 # Personal / third-party text: kept on your PC only
 docs/checklist-source.txt
