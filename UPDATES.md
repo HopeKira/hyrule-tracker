@@ -138,3 +138,33 @@ git checkout -b fix <commit>  # 从它开新分支验证
 
 **关键防线**：`src-tauri/tests/parse_real_save.rs` 是回归测试，任何核心改动后跑一遍，
 输出必须仍是 `version=0x002D80EB entries=11925 bool64=264` + `percent=38.9`。
+
+---
+
+## 六、当前位置识别（2026-12-05 补回）
+
+纯 Rust 重写初期漏掉了"当前位置"逻辑，导致显示错误（例：在时之神殿却显示别的）。
+已在 `src-tauri/src/tracker/location.rs` 补回，commit `5fc63c6`：
+
+- **区域来源**：`progress.sav` 的 STAGE_KEY (`0x1d6189da`) 是权威 stage；细分位置优先取
+  progress 的 LOCATION_KEY 列表，为空时用 `caption.sav` 里的裸位置串（如 `TimeTemple`）。
+  两者拼成 `Stage/Detail`，经 `prettyArea` 得到显示名（如 `Time Temple (child)`）。
+- **slot 选择**：`read_save_time` 把 caption 的 6 个字段当年/月/日/时/分/秒组装成时间戳，
+  与 Node 的 `readSaveTime` 一致（早期版本只取第一个字段是 bug，已修）。
+- **地图标记**：`player` 用场景名映射到 atlas place id（`TimeTemple`→`ciudadela` 等），
+  world 坐标取 place 的 pin；这是近似定位（没有移植 869 行的精确坐标投影）。
+- **areaRegions / placements / worldMarkers / snapshots** 已补齐，静态数据直接读 `data/*.json`。
+
+### ⚠️ Live 实时跟随：本机不可用（非代码问题）
+
+游戏进程 `OcarinaOfTime`（`/Applications/Ocarina of Time.app`）是 ad-hoc 签名、无
+`get-task-allow` entitlement。本机 SIP 开启、`kern.tfp.policy=2`，实测 `task_for_pid(8889)`
+返回 `KERN_FAILURE(5)`——**任何进程（含原版 Electron）都读不了它的内存**。
+
+结论：
+- **Save-connected 模式正常工作**：游戏存档（progress.sav/caption.sav）变化时，App 每 1.5s
+  轮询并刷新位置/进度。显示的是"**最近一次存档的位置**"，不是实时内存位置。
+- 想要真正的实时跟随，只有三条路：① 给游戏 ad-hoc 重签名加 `get-task-allow`（会改游戏本体，
+  每次更新要重签，有风险）；② 关 SIP（不推荐）；③ 等游戏提供 tracker API（目前没有监听端口）。
+- 上游的 `available`（当前可做）、`companion`（统计）、`atlasStatus`（图集勾选）仍留空——
+  这些对"看进度"非必需，且移植需 2281+ 行逻辑，将来真需要再补。
