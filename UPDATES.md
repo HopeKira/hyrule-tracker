@@ -1,7 +1,11 @@
 # 海拉鲁图鉴 · 后续更新指南
 
 本项目是 `jv-prado/hyrule-tracker` 的 fork（`HopeKira/hyrule-tracker`），在本地做了
-**中文本地化 + MacNativeGames 存档适配 + Tauri 混合架构**。更新分两层，互不干扰。
+**中文本地化 + MacNativeGames 存档适配 + 纯 Rust Tauri 重写（无 Node）**。更新分两层，互不干扰。
+
+> 架构说明：后端全部用 Rust 实现（`src-tauri/src/tracker/`），存档解析、规则求值、
+> 清单计算都是 Rust 原生代码，**不再依赖 Node 运行时或 sidecar**。前端 React 保持原样。
+> 上游新增逻辑的选择性移植方式见第五节。
 
 ---
 
@@ -41,25 +45,29 @@ git log --oneline HEAD..upstream/master
 # 3) 合并上游到你的分支（⚠️ 可能冲突，见下）
 git merge upstream/master
 
-# 4) 重新装依赖（此前为省空间删过 node_modules）
+# 4) 重新装依赖（构建前端 + 导出核心数据需要；纯 Rust 版运行时不需要 Node）
 npm install
 
-# 5) 重建 Tauri App（一条命令搞定前端 + sidecar + Rust + 打包）
+# 5) 重建 Tauri App（一条命令：导出扩展数据 + 前端 + Rust 编译 + 打包）
 npx tauri build
 
 # 6) 装到 /Applications（先关掉正在运行的实例）
 pkill -f hyrule-tracker-tauri
 cp -R src-tauri/target/release/bundle/macos/海拉鲁图鉴.app /Applications/
 
-# 7) ⚠️ 必须重新签名！否则 Finder 双击会崩溃（签名与实际资源不符）
+# 7) ⚠️ 必须重新签名！否则 Finder 双击会崩溃
 codesign --force --deep --sign - /Applications/海拉鲁图鉴.app
 codesign -v --deep /Applications/海拉鲁图鉴.app   # 验证，无输出即成功
 ```
 
-> **为什么必须重新签名**：Tauri 打包时把 Node 运行时等资源拷进 bundle 后，原有签名会
-> 失效（`code has no resources but signature indicates they must be present`）。签名损坏时
-> Finder 启动进程会通过但 sidecar 无法运行，表现为"一打开就崩溃"。`codesign --force --deep`
-> 可解决。构建脚本 `build-tauri.mjs` 已把 Node 运行时打包进 App，不再依赖系统 PATH。
+> **为什么必须重新签名**：Tauri 拷贝资源进 bundle 后原签名会失效，签名损坏时 Finder
+> 双击会崩溃。`codesign --force --deep` 可解决。
+>
+> **纯 Rust 版架构**：后端逻辑在 `src-tauri/src/tracker/`（parser/detect/calc/state），
+> 构建时 `build-tauri.mjs` 会先跑 `scripts/export-core-data.mjs`，把上游的
+> `applyDescriptions + extendChecklist` 结果导出成 `data/checklist.rust.json` 和
+> `data/save-mapping.rust.json`（已提交到仓库），Rust 直接读它们。
+> 所以上游改了 checklist/mapping 数据时，重新导出即可，不用改 Rust 代码。
 
 ### 冲突处理（重点）
 上游若改到我们改过的文件会冲突。我们改动的上游文件有：
@@ -96,6 +104,37 @@ git checkout -b fix <commit>  # 从它开新分支验证
 ---
 
 ## 四、成品位置
-- 已安装：`/Applications/海拉鲁图鉴.app`（当前 v2.0.8 Tauri 版，97M）
+- 已安装：`/Applications/海拉鲁图鉴.app`（当前 v2.0.8 纯 Rust 版，95M，单进程）
 - 安装包备份：项目内 `tauri-release/海拉鲁图鉴_2.0.8_aarch64.dmg`（77M）
-- App 完全自包含（sidecar + 数据都在 bundle 内），只依赖系统自带能力 + Node 运行时。
+- App 完全自包含，**不需要 Node**，只有一个进程，内存约 120MB。
+
+---
+
+## 五、将来如何选择性移植上游更新（重要）
+
+上游作者更新很频繁（11-17 到 12-01 发了 20+ 版本），但核实过：
+**绝大多数更新与时之笛 Save-connected 无关**——主要是 BOTW/TOTK 地图数据、Live 内存
+追踪（Rekarina/BOTW）、Decky/Wayland 平台适配、UI 细节。时之笛核心在 11-21 前就做完了，
+之后只有 11-26 一次小修正（葛鲁多堡垒守卫识别）。12-01 后上游停更。
+
+因此**不必为了跟更新而重写**。真要有新更新，按类型处理：
+
+1. **上游改了 `data/*.json`（清单/映射/描述/图集）**：
+   ```bash
+   npm install && npm run build:tauri-renderer   # 会重新导出 checklist.rust.json / save-mapping.rust.json
+   npx tauri build
+   ```
+   Rust 代码不用动——它读的是导出后的快照。
+
+2. **上游改了核心算法（存档解析/规则求值）**：
+   对照 `src/gamedata/parser.ts` / `detect.ts` 与本地 `src-tauri/src/tracker/{parser,detect}.rs`，
+   把变更手动同步过去，然后跑测试：
+   ```bash
+   cd src-tauri && cargo test --test parse_real_save -- --nocapture
+   ```
+   这个测试用真实存档对照已知正确值（8心/21骷髅/38.9%/158-406），能立刻发现移植错误。
+
+3. **上游只加新 UI 页面/其他游戏**：直接忽略，或按需挑前端组件，不影响 Rust 核心。
+
+**关键防线**：`src-tauri/tests/parse_real_save.rs` 是回归测试，任何核心改动后跑一遍，
+输出必须仍是 `version=0x002D80EB entries=11925 bool64=264` + `percent=38.9`。
