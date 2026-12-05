@@ -41,7 +41,9 @@
     "resources": [
       "../data",
       "../dist",
-      "binaries/sidecar.cjs"
+      "binaries/sidecar.cjs",
+      "binaries/live-worker.cjs",
+      "binaries/node"
     ],
     "macOS": {
       "minimumSystemVersion": "11.0"

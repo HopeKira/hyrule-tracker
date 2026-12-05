@@ -38,9 +38,17 @@ fn user_data_dir() -> PathBuf {
         .join("海拉鲁图鉴")
 }
 
-fn find_node() -> String {
+/// Locate a Node runtime with an absolute path. Finder-launched apps have a minimal
+/// PATH (often no node at all), so relying on `"node"` from PATH crashes on startup.
+/// Preference: OOT_NODE override -> node bundled in the app -> system node -> PATH.
+fn find_node(base: &PathBuf) -> Result<String, String> {
     if let Ok(node) = env::var("OOT_NODE") {
-        return node;
+        if PathBuf::from(&node).exists() { return Ok(node); }
+    }
+    // Bundled runtime: shipped inside Resources/binaries/node so the app is self-contained.
+    let bundled = base.join("binaries/node");
+    if bundled.exists() {
+        return Ok(bundled.to_string_lossy().into_owned());
     }
     let candidates = [
         "/opt/homebrew/bin/node",
@@ -49,10 +57,10 @@ fn find_node() -> String {
     ];
     for p in candidates {
         if PathBuf::from(p).exists() {
-            return p.into();
+            return Ok(p.into());
         }
     }
-    "node".into()
+    Err("no Node runtime found (bundled node missing and no system node)".into())
 }
 
 fn spawn_sidecar(app: &AppHandle) -> Result<Sidecar, String> {
@@ -68,7 +76,7 @@ fn spawn_sidecar(app: &AppHandle) -> Result<Sidecar, String> {
     } else {
         data.join("snapshots")
     };
-    let node = find_node();
+    let node = find_node(&base)?;
     let mut child = Command::new(node)
         .arg(&script)
         .env("OOT_APP_DIR", &app_dir)
@@ -76,6 +84,7 @@ fn spawn_sidecar(app: &AppHandle) -> Result<Sidecar, String> {
         .env("OOT_SNAPSHOTS", snapshots)
         .env("OOT_VERSION", env!("CARGO_PKG_VERSION"))
         .env("OOT_DEV", if cfg!(debug_assertions) { "1" } else { "0" })
+        .env("NODE_PATH", base.join("binaries/node_modules"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

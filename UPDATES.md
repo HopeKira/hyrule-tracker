@@ -50,7 +50,16 @@ npx tauri build
 # 6) 装到 /Applications（先关掉正在运行的实例）
 pkill -f hyrule-tracker-tauri
 cp -R src-tauri/target/release/bundle/macos/海拉鲁图鉴.app /Applications/
+
+# 7) ⚠️ 必须重新签名！否则 Finder 双击会崩溃（签名与实际资源不符）
+codesign --force --deep --sign - /Applications/海拉鲁图鉴.app
+codesign -v --deep /Applications/海拉鲁图鉴.app   # 验证，无输出即成功
 ```
+
+> **为什么必须重新签名**：Tauri 打包时把 Node 运行时等资源拷进 bundle 后，原有签名会
+> 失效（`code has no resources but signature indicates they must be present`）。签名损坏时
+> Finder 启动进程会通过但 sidecar 无法运行，表现为"一打开就崩溃"。`codesign --force --deep`
+> 可解决。构建脚本 `build-tauri.mjs` 已把 Node 运行时打包进 App，不再依赖系统 PATH。
 
 ### 冲突处理（重点）
 上游若改到我们改过的文件会冲突。我们改动的上游文件有：
