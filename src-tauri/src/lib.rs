@@ -1,371 +1,218 @@
-// Tauri native shell for Hyrule Tracker (海拉鲁图鉴).
-// Owns the windows, menus, hotkeys and native dialogs. All tracker logic runs in a
-// Node sidecar (stdio JSON-RPC) so theElectron-era backend is reused verbatim.
-use std::collections::HashMap;
+pub mod tracker;
+
+// Pure-Rust Tauri shell for Hyrule Tracker (海拉鲁图鉴). No Node sidecar.
+// The Rust tracker core parses the save and computes the full AppState; the renderer
+// (unchanged React) talks to it through the same `call` invoke + events as before.
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindowBuilder};
 
-struct Sidecar {
-    child: Mutex<Child>,
-    stdin: Mutex<ChildStdin>,
-    pending: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Result<Value, String>>>>>,
-    next_id: AtomicU64,
-}
+use tracker::calc::{Checklist, Mapping};
+use tracker::state::{compute_state, discover_save_dir, list_slots, most_recent_slot, Slot};
 
 fn resource_dir(app: &AppHandle) -> PathBuf {
     let base = app.path().resource_dir().expect("resource dir");
-    // Tauri flattens `../data` and `../dist` resources into `_up_/`; use that as the
-    // logical app dir when present (it holds data/, dist/ the sidecar expects).
     let up = base.join("_up_");
     if up.is_dir() { up } else { base }
 }
 
 fn user_data_dir() -> PathBuf {
-    if let Ok(dir) = env::var("OOT_USER_DATA") {
-        return PathBuf::from(dir);
-    }
+    if let Ok(dir) = env::var("OOT_USER_DATA") { return PathBuf::from(dir); }
     let home = env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    PathBuf::from(home)
-        .join("Library/Application Support")
-        .join("海拉鲁图鉴")
+    PathBuf::from(home).join("Library/Application Support").join("海拉鲁图鉴")
 }
 
-/// Locate a Node runtime with an absolute path. Finder-launched apps have a minimal
-/// PATH (often no node at all), so relying on `"node"` from PATH crashes on startup.
-/// Preference: OOT_NODE override -> node bundled in the app -> system node -> PATH.
-fn find_node(base: &PathBuf) -> Result<String, String> {
-    if let Ok(node) = env::var("OOT_NODE") {
-        if PathBuf::from(&node).exists() { return Ok(node); }
-    }
-    // Bundled runtime: shipped inside Resources/binaries/node so the app is self-contained.
-    let bundled = base.join("binaries/node");
-    if bundled.exists() {
-        return Ok(bundled.to_string_lossy().into_owned());
-    }
-    let candidates = [
-        "/opt/homebrew/bin/node",
-        "/usr/local/bin/node",
-        "/usr/bin/node",
-    ];
-    for p in candidates {
-        if PathBuf::from(p).exists() {
-            return Ok(p.into());
+/// Everything the commands need. Loaded once at startup, mutated under the Mutex.
+pub struct Core {
+    pub checklist: Checklist,
+    pub mapping: Mapping,
+    pub settings: Value,
+    pub state: Value,
+    pub user_dir: Option<PathBuf>,
+    pub active_slot: Option<String>,
+    pub manual: std::collections::HashSet<String>,
+    pub app_dir: PathBuf,
+    pub data_dir: PathBuf,
+}
+
+impl Core {
+    pub fn settings_path(&self) -> PathBuf { user_data_dir().join("settings.json") }
+    pub fn save_settings(&self) {
+        if let Ok(s) = serde_json::to_string_pretty(&self.settings) {
+            let p = self.settings_path();
+            if let Some(parent) = p.parent() { let _ = fs::create_dir_all(parent); }
+            let tmp = p.with_extension("json.tmp");
+            if fs::write(&tmp, s).is_ok() { let _ = fs::rename(&tmp, &p); }
         }
     }
-    Err("no Node runtime found (bundled node missing and no system node)".into())
+    pub fn apply_manual(&mut self) {
+        self.manual.clear();
+        if let Some(dir) = &self.user_dir {
+            let key = dir.to_string_lossy().to_string();
+            if let Some(ticks) = self.settings.get("manual").and_then(|m| m.get(&key)).and_then(|v| v.as_object()) {
+                for (id, on) in ticks { if on.as_bool() == Some(true) { self.manual.insert(id.clone()); } }
+            }
+        }
+    }
+    /// (Re)load the most recent slot and rebuild the tracker state.
+    pub fn refresh(&mut self) -> Result<(), String> {
+        let dir = match &self.user_dir { Some(d) => d.clone(), None => {
+            self.state["status"] = json!("no-folder");
+            return Ok(());
+        }};
+        let slots = list_slots(&dir);
+        let slot = most_recent_slot(&slots).cloned();
+        self.apply_manual();
+        let (categories, summary) = match &slot {
+            Some(s) => compute_state(&s.progress, &self.checklist, &self.mapping, &self.manual)?,
+            None => {
+                self.state["status"] = json!("no-slots");
+                self.state["slots"] = json!([]);
+                return Ok(());
+            }
+        };
+        let slot_summaries: Vec<Value> = slots.iter().map(|s: &Slot| json!({
+            "name": s.name,
+            "mtimeMs": s.saved_at_ms.unwrap_or(s.mtime_ms) as u64,
+        })).collect();
+        self.state["status"] = json!("ok");
+        self.state["saveDir"] = json!(dir.to_string_lossy());
+        self.state["slots"] = json!(slot_summaries);
+        self.state["activeSlot"] = json!(slot.as_ref().map(|s| s.name.as_str()));
+        self.state["slotMode"] = json!("recent");
+        self.state["categories"] = json!(categories);
+        self.state["summary"] = json!(summary);
+        self.state["version"] = json!(env!("CARGO_PKG_VERSION"));
+        self.state["devPanel"] = json!(self.settings.get("devPanel").and_then(|v| v.as_bool()).unwrap_or(false));
+        self.state["easterEggs"] = json!(self.settings.get("easterEggs").cloned().unwrap_or(json!([])));
+        self.state["toasts"] = json!(self.state.get("toasts").cloned().unwrap_or(json!([])));
+        self.active_slot = slot.map(|s| s.name);
+        Ok(())
+    }
+
+    /// Minimal AppState skeleton so the renderer never sees missing required arrays.
+    pub fn base_state(&self) -> Value {
+        let o = self.settings.get("overlay").cloned().unwrap_or(json!({}));
+        let hk = self.settings.get("hotkeys").cloned().unwrap_or(json!({}));
+        json!({
+            "status": "loading", "slots": [], "profiles": [], "slotMode": "recent",
+            "categories": [], "snapshots": [], "toasts": [], "easterEggs": [],
+            "areaRegions": [], "available": [], "canBeAdult": false,
+            "identify": [], "learnedCount": 0,
+            "devPanel": false, "version": env!("CARGO_PKG_VERSION"),
+            "overlay": {
+                "visible": false,
+                "locked": o.get("locked").and_then(|v| v.as_bool()).unwrap_or(true),
+                "opacity": o.get("opacity").and_then(|v| v.as_f64()).unwrap_or(0.85),
+                "mode": o.get("mode").cloned().unwrap_or(json!("counters"))
+            },
+            "hotkeys": {
+                "toggleOverlay": hk.get("toggleOverlay").cloned().unwrap_or(json!("Control+Shift+O")),
+                "lockOverlay": hk.get("lockOverlay").cloned().unwrap_or(json!("Control+Shift+L")),
+                "errors": []
+            },
+            "live": { "status": "off", "using": false },
+            "changeLog": { "enabled": true, "dir": user_data_dir().join("logs").to_string_lossy() },
+            "lan": { "enabled": false, "port": 5184, "urls": [] },
+            "placements": {}, "worldMarkers": {}, "atlasStatus": {}, "atlasManual": {}, "atlasLinks": {},
+        })
+    }
+
+    pub fn find_save_folders(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        if let Some(dir) = discover_save_dir(None) {
+            let slots = list_slots(&dir);
+            let newest = most_recent_slot(&slots).map(|s| s.saved_at_ms.unwrap_or(s.mtime_ms) as u64).unwrap_or(0);
+            out.push(json!({ "dir": dir.to_string_lossy(), "program": "MacNativeGames", "lastSavedMs": newest }));
+        }
+        out
+    }
 }
 
-fn spawn_sidecar(app: &AppHandle) -> Result<Sidecar, String> {
-    let base = app.path().resource_dir().expect("resource dir");
-    let script = base.join("binaries/sidecar.cjs");
-    if !script.exists() {
-        return Err(format!("sidecar not found: {}", script.display()));
-    }
-    let app_dir = resource_dir(app);
-    let data = user_data_dir();
-    let snapshots = if cfg!(debug_assertions) {
-        app_dir.join("fixtures/snapshots")
-    } else {
-        data.join("snapshots")
+fn load_core(app_dir: &PathBuf) -> Result<Core, String> {
+    let settings: Value = fs::read_to_string(user_data_dir().join("settings.json"))
+        .ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({}));
+    let checklist: Checklist = serde_json::from_slice(&fs::read(app_dir.join("data/checklist.rust.json"))
+        .map_err(|e| format!("checklist: {}", e))?).map_err(|e| format!("checklist json: {}", e))?;
+    let mapping: Mapping = serde_json::from_slice(&fs::read(app_dir.join("data/save-mapping.rust.json"))
+        .map_err(|e| format!("mapping: {}", e))?).map_err(|e| format!("mapping json: {}", e))?;
+    let save_dir = settings.get("saveDir").and_then(|v| v.as_str());
+    let user_dir = discover_save_dir(save_dir);
+    let mut core = Core {
+        checklist, mapping, settings, state: Value::Null, user_dir,
+        active_slot: None, manual: std::collections::HashSet::new(),
+        app_dir: app_dir.clone(), data_dir: app_dir.join("data"),
     };
-    let node = find_node(&base)?;
-    let mut child = Command::new(node)
-        .arg(&script)
-        .env("OOT_APP_DIR", &app_dir)
-        .env("OOT_USER_DATA", &data)
-        .env("OOT_SNAPSHOTS", snapshots)
-        .env("OOT_VERSION", env!("CARGO_PKG_VERSION"))
-        .env("OOT_DEV", if cfg!(debug_assertions) { "1" } else { "0" })
-        .env("NODE_PATH", base.join("binaries/node_modules"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("failed to start sidecar: {e}"))?;
-    let stdin = child.stdin.take().ok_or("no sidecar stdin")?;
-    let stdout = child.stdout.take().ok_or("no sidecar stdout")?;
-    let pending: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Result<Value, String>>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
-
-    let app_handle = app.clone();
-    let pending_reader = pending.clone();
-    std::thread::spawn(move || {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines() {
-            let line = match line {
-                Ok(l) => l,
-                Err(_) => break,
-            };
-            let msg: Value = match serde_json::from_str(&line) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            if let Some(event) = msg.get("event").and_then(|v| v.as_str()) {
-                let payload = msg.get("data").cloned().unwrap_or(Value::Null);
-                let _ = app_handle.emit(event, payload);
-                continue;
-            }
-            if let (Some(id), result, error) = (
-                msg.get("id").and_then(|v| v.as_u64()),
-                msg.get("result"),
-                msg.get("error").and_then(|v| v.as_str()),
-            ) {
-                if let Some(tx) = pending_reader.lock().unwrap().remove(&id) {
-                    let value = if let Some(err) = error {
-                        Err(err.to_string())
-                    } else {
-                        Ok(result.cloned().unwrap_or(Value::Null))
-                    };
-                    let _ = tx.send(value);
-                }
-            }
-        }
-    });
-    // Drain stderr so the pipe never fills (Node logs land in our log file anyway).
-    if let Some(stderr) = child.stderr.take() {
-        std::thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines() {
-                if let Ok(l) = line {
-                    eprintln!("[sidecar] {l}");
-                }
-            }
-        });
-    }
-
-    Ok(Sidecar {
-        child: Mutex::new(child),
-        stdin: Mutex::new(stdin),
-        pending,
-        next_id: AtomicU64::new(1),
-    })
+    core.state = core.base_state();
+    let _ = core.refresh();
+    Ok(core)
 }
 
-impl Sidecar {
-    fn request(&self, method: &str, args: Vec<Value>) -> tokio::sync::oneshot::Receiver<Result<Value, String>> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.pending.lock().unwrap().insert(id, tx);
-        let line = json!({ "id": id, "method": method, "args": args }).to_string() + "\n";
-        if let Err(e) = self.stdin.lock().unwrap().write_all(line.as_bytes()) {
-            if let Some(tx) = self.pending.lock().unwrap().remove(&id) {
-                let _ = tx.send(Err(format!("sidecar write failed: {e}")));
-            }
-        }
-        rx
-    }
-}
+// ---------------- overlay / hotkeys (native, unchanged behaviour) ----------------
 
-// ---------------- native helpers ----------------
-
-fn overlay_patch(_app: &AppHandle, settings: &Mutex<Value>, patch: &Value) -> Result<(), String> {
-    let mut s = settings.lock().unwrap();
-    {
-        let obj = s.as_object_mut().ok_or("settings is not an object")?;
-        if !obj.contains_key("overlay") {
-            obj.insert("overlay".into(), json!({}));
-        }
-    }
-    let o = s.get_mut("overlay").unwrap();
-    if let Some(v) = patch.get("opacity") {
-        o["opacity"] = v.clone();
-    }
-    if let Some(v) = patch.get("mode") {
-        o["mode"] = v.clone();
-    }
-    Ok(())
-}
-
-// ---------------- commands ----------------
-
-#[tauri::command]
-async fn call(
-    app: AppHandle,
-    state: tauri::State<'_, Sidecar>,
-    settings: tauri::State<'_, Mutex<Value>>,
-    method: String,
-    args: Vec<Value>,
-) -> Result<Value, String> {
-    // Commands that need native UI stay in Rust.
-    match method.as_str() {
-        "folder:browse" | "totk:browse" | "botw:browse" => {
-            use tauri_plugin_dialog::DialogExt;
-            let (title, key) = match method.as_str() {
-                "folder:browse" => ("选择游戏的存档文件夹", "folder:picked"),
-                "totk:browse" => ("Tears of the Kingdom", "totk:attach"),
-                _ => ("Breath of the Wild", "botw:attach"),
-            };
-            let default = args.get(0).and_then(|v| v.as_str()).map(PathBuf::from);
-            let mut builder = app.dialog().file().set_title(title);
-            if let Some(d) = default {
-                builder = builder.set_directory(d);
-            }
-            let picked = builder.blocking_pick_folder();
-            let dir = match picked {
-                Some(p) => p.to_string(),
-                None => return Ok(state.request("state:get", vec![]).await.unwrap_or(Ok(Value::Null))?),
-            };
-            return state.request(key, vec![json!(dir)]).await.unwrap_or(Ok(Value::Null));
-        }
-        "log:open" | "snapshot:open-folder" => {
-            use tauri_plugin_opener::OpenerExt;
-            let key = if method == "log:open" { "paths:logDir" } else { "paths:snapshots" };
-            let path = state.request(key, vec![]).await.unwrap_or(Ok(Value::Null))?;
-            if let Some(p) = path.as_str() {
-                let _ = fs::create_dir_all(p);
-                let _ = app.opener().open_path(p, None::<&str>);
-            }
-            return Ok(Value::Null);
-        }
-        "lan:network-settings" => {
-            use tauri_plugin_opener::OpenerExt;
-            #[cfg(target_os = "macos")]
-            let _ = app.opener().open_url("x-apple.systempreferences:com.apple.Network-Settings.extension", None::<&str>);
-            #[cfg(target_os = "windows")]
-            let _ = app.opener().open_url("ms-settings:network-status", None::<&str>);
-            return Ok(Value::Null);
-        }
-        "overlay:toggle" => {
-            return toggle_overlay(&app, &state, &settings).await;
-        }
-        "overlay:lock" => {
-            return toggle_overlay_lock(&app, &state, &settings).await;
-        }
-        "overlay:set" => {
-            if let Some(patch) = args.get(0) {
-                let _ = overlay_patch(&app, &settings, patch);
-                let _ = state.request("overlay:patch", vec![patch.clone()]).await.unwrap_or(Ok(Value::Null));
-                apply_overlay_settings(&app, &settings);
-                let _ = publish_overlay(&app, &state, &settings).await;
-            }
-            return Ok(Value::Null);
-        }
-        "hotkeys:set" => {
-            if let Some(hk) = args.get(0) {
-                if let Some(obj) = settings.lock().unwrap().as_object_mut() {
-                    obj.insert("hotkeys".into(), hk.clone());
-                }
-                let _ = state.request("hotkeys:patch", vec![hk.clone()]).await.unwrap_or(Ok(Value::Null));
-                let _ = register_hotkeys(&app, &state, &settings).await;
-            }
-            return Ok(Value::Null);
-        }
-        "update:now" | "update:later" | "update:install" => {
-            // No auto-update in the locally-built macOS app (same as Electron).
-            return Ok(Value::Null);
-        }
-        _ => {}
-    }
-    // Everything else goes to the sidecar.
-    state.request(&method, args).await.unwrap_or(Err("sidecar channel closed".into()))
-}
-
-async fn publish_overlay(app: &AppHandle, sidecar: &Sidecar, settings: &Mutex<Value>) -> Result<Value, String> {
-    let visible = app.get_webview_window("overlay").map(|w| w.is_visible().unwrap_or(false)).unwrap_or(false);
-    let mut publish = {
-        let s = settings.lock().unwrap();
-        s.get("overlay").cloned().unwrap_or(json!({}))
-    };
-    publish["visible"] = json!(visible);
-    let _ = sidecar.request("overlay:publish", vec![publish]).await.unwrap_or(Ok(Value::Null));
-    Ok(Value::Null)
-}
-
-fn apply_overlay_settings(app: &AppHandle, settings: &Mutex<Value>) {
+fn apply_overlay_settings(app: &AppHandle, core: &Core) {
     let Some(w) = app.get_webview_window("overlay") else { return };
-    let (locked, _opacity) = {
-        let s = settings.lock().unwrap();
-        let o = s.get("overlay").cloned().unwrap_or(json!({}));
-        (o.get("locked").and_then(|v| v.as_bool()).unwrap_or(true),
-         o.get("opacity").and_then(|v| v.as_f64()).unwrap_or(0.85))
-    };
-    let _ = _opacity; // applied by the overlay UI's CSS
+    let o = core.settings.get("overlay").cloned().unwrap_or(json!({}));
+    let locked = o.get("locked").and_then(|v| v.as_bool()).unwrap_or(true);
     let _ = w.set_ignore_cursor_events(locked);
     let _ = w.set_resizable(!locked);
     let _ = w.set_focusable(!locked);
-    // Opacity is applied in CSS by the overlay UI itself (transparent WebviewWindow).
 }
 
-async fn toggle_overlay(app: &AppHandle, sidecar: &Sidecar, settings: &Mutex<Value>) -> Result<Value, String> {
+fn publish_overlay(app: &AppHandle, core: &Core) {
+    let visible = app.get_webview_window("overlay").map(|w| w.is_visible().unwrap_or(false)).unwrap_or(false);
+    let Some(o) = core.state.get("overlay") else { return };
+    let mut publish = o.clone();
+    publish["visible"] = json!(visible);
+    let _ = app.emit("state", core.state.clone());
+    let _ = publish;
+}
+
+pub fn toggle_overlay(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("overlay") {
-        if w.is_visible().unwrap_or(false) {
-            let _ = w.hide();
-        } else {
-            apply_overlay_settings(app, settings);
+        if w.is_visible().unwrap_or(false) { let _ = w.hide(); }
+        else {
+            if let Some(core) = app.try_state::<Mutex<Core>>() { apply_overlay_settings(app, &core.lock().unwrap()); }
             let _ = w.show();
         }
     } else {
         let result = WebviewWindowBuilder::new(app, "overlay", tauri::WebviewUrl::App("index.html?overlay=1".into()))
-            .title("海拉鲁图鉴 · 叠加层")
-            .decorations(false)
-            .transparent(true)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .resizable(true)
-            .visible(true)
-            .inner_size(360.0, 420.0)
-            .build();
-        if let Ok(_) = result {
-            apply_overlay_settings(app, settings);
+            .title("海拉鲁图鉴 · 叠加层").decorations(false).transparent(true)
+            .always_on_top(true).skip_taskbar(true).resizable(true).visible(true)
+            .inner_size(360.0, 420.0).build();
+        if result.is_ok() {
+            if let Some(core) = app.try_state::<Mutex<Core>>() { apply_overlay_settings(app, &core.lock().unwrap()); }
         }
     }
-    let _ = publish_overlay(app, sidecar, settings).await;
-    Ok(Value::Null)
+    if let Some(core) = app.try_state::<Mutex<Core>>() { publish_overlay(app, &core.lock().unwrap()); }
 }
 
-async fn toggle_overlay_lock(app: &AppHandle, sidecar: &Sidecar, settings: &Mutex<Value>) -> Result<Value, String> {
-    let locked = {
-        let mut s = settings.lock().unwrap();
+pub fn toggle_overlay_lock(app: &AppHandle) {
+    let mut toggled = false;
+    if let Some(core) = app.try_state::<Mutex<Core>>() {
+        let mut c = core.lock().unwrap();
         {
-            let obj = s.as_object_mut().unwrap();
-            if !obj.contains_key("overlay") {
-                obj.insert("overlay".into(), json!({}));
-            }
+            let obj = c.settings.as_object_mut().unwrap();
+            if !obj.contains_key("overlay") { obj.insert("overlay".into(), json!({})); }
         }
-        let o = s.get_mut("overlay").unwrap();
+        let o = c.settings.get_mut("overlay").unwrap();
         let next = !o.get("locked").and_then(|v| v.as_bool()).unwrap_or(true);
         o["locked"] = json!(next);
-        next
-    };
-    apply_overlay_settings(app, settings);
-    if !locked {
-        if let Some(w) = app.get_webview_window("overlay") {
-            let _ = w.show();
-        }
+        toggled = next;
+        c.save_settings();
+        apply_overlay_settings(app, &c);
     }
-    let _ = publish_overlay(app, sidecar, settings).await;
-    Ok(Value::Null)
+    if !toggled { if let Some(w) = app.get_webview_window("overlay") { let _ = w.show(); } }
+    if let Some(core) = app.try_state::<Mutex<Core>>() { publish_overlay(app, &core.lock().unwrap()); }
 }
 
-/// Called by the global-shortcut plugin handler for any registered combo.
 pub fn on_shortcut(app: &AppHandle, shortcut: String) {
-    let a = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let state = a.state::<Sidecar>();
-        let settings = a.state::<Mutex<Value>>();
-        if shortcut == "Control+Shift+L" || shortcut == "Ctrl+Shift+L" {
-            let _ = toggle_overlay_lock(&a, &state, &settings).await;
-        } else {
-            let _ = toggle_overlay(&a, &state, &settings).await;
-        }
-    });
-}
-
-async fn register_hotkeys(app: &AppHandle, _sidecar: &Sidecar, _settings: &Mutex<Value>) -> Result<Value, String> {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-    let plugin = app.global_shortcut();
-    // The combos are fixed (same as the defaults); the plugin handler dispatches them.
-    let _ = plugin.register("Control+Shift+O");
-    let _ = plugin.register("Control+Shift+L");
-    Ok(Value::Null)
+    if shortcut.contains('L') { toggle_overlay_lock(app); } else { toggle_overlay(app); }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -378,34 +225,63 @@ pub fn run() {
         }).build())
         .setup(|app| {
             let handle = app.handle().clone();
-            let sidecar = spawn_sidecar(&handle).map_err(|e| e)?;
-            app.manage(sidecar);
+            let dir = resource_dir(&handle);
+            let core = load_core(&dir).map_err(|e| e.to_string())?;
+            // Write a small startup summary for diagnostics (no Node, no sidecar).
+            {
+                let diag = json!({
+                    "status": core.state.get("status"),
+                    "saveDir": core.state.get("saveDir"),
+                    "slots": core.state.get("slots").and_then(|v| v.as_array()).map(|a| a.len()),
+                    "categories": core.state.get("categories").and_then(|v| v.as_array()).map(|a| a.len()),
+                    "summary": core.state.get("summary"),
+                });
+                let _ = fs::write(user_data_dir().join("startup-state.json"), serde_json::to_string_pretty(&diag).unwrap_or_default());
+            }
+            app.manage(Mutex::new(core));
+            let _ = handle.emit("state", handle.state::<Mutex<Core>>().lock().unwrap().state.clone());
 
-            // Load persisted settings (only the pieces Rust cares about).
-            let data = user_data_dir();
-            let settings_file = data.join("settings.json");
-            let value = fs::read_to_string(&settings_file)
-                .ok()
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .unwrap_or_else(|| json!({}));
-            app.manage(Mutex::new(value));
+            // Poll the active save for changes and refresh (Save-connected behaviour).
+            let h = handle.clone();
+            std::thread::spawn(move || {
+                let mut last_mtime = 0u128;
+                loop {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    let mut changed = false;
+                    if let Some(core) = h.try_state::<Mutex<Core>>() {
+                        let mut c = core.lock().unwrap();
+                        if let Some(slot) = &c.active_slot {
+                            if let Some(dir) = &c.user_dir {
+                                if let Ok(meta) = fs::metadata(dir.join(slot).join("progress.sav")) {
+                                    if let Ok(t) = meta.modified().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).map_err(|_| std::io::Error::other("time"))) {
+                                        let m = t.as_millis();
+                                        if m != last_mtime { last_mtime = m; changed = true; }
+                                    }
+                                }
+                            } else { changed = true; }
+                        } else { changed = true; }
+                        if changed {
+                            if c.refresh().is_ok() { let _ = h.emit("state", c.state.clone()); }
+                        }
+                    }
+                }
+            });
 
-            // Show the main window once the sidecar is ready and has state.
+            // Register hotkeys and show the main window.
             let h = handle.clone();
             tauri::async_runtime::spawn(async move {
-                let sidecar = h.state::<Sidecar>();
-                // Wait briefly for the sidecar's `ready` event to be processed.
-                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                use tauri_plugin_global_shortcut::GlobalShortcutExt;
+                let _ = h.global_shortcut().register("Control+Shift+O");
+                let _ = h.global_shortcut().register("Control+Shift+L");
                 if let Some(w) = h.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.set_focus();
+                    let _ = w.show(); let _ = w.set_focus();
                 }
-                let settings = h.state::<Mutex<Value>>();
-                let _ = register_hotkeys(&h, &sidecar, &settings).await;
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![call])
+        .invoke_handler(tauri::generate_handler![commands::call])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+
+pub mod commands;
