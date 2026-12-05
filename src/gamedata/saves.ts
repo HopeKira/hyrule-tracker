@@ -187,7 +187,7 @@ function otherBases(home: string): Bases[] {
 function foldersIn({ roaming, local, storage, prefix }: Bases): string[] {
   const native = ['Hookshot', 'HeyListen', 'Longshot', 'Triforce', 'NX2navi', 'NX2Saria', 'Rekarina', 'Ocarina Reborn', 'OcarinaReborn', 'ReLink',
     ...(isLinux ? ['heylisten'] : []), // HeyListen's Linux saves: ~/.local/share/heylisten/save
-    ...(isMac ? [`nxnative/${OOT_TITLE_ID}`] : [])];
+    ...(isMac ? [`nxnative/${OOT_TITLE_ID}`, 'MacNativeGames/OcarinaOfTime'] : [])];
   return [...emulatorDataDirs(roaming), ...emulatorDataDirs(local),
     ...storage.flatMap(base => native.map(name => path.join(base, name))),
     ...configPaths(local, 'Ocarina Reborn/Config/settings.json', ['game_dir'], prefix),

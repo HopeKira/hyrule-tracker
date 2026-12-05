@@ -396,7 +396,7 @@ function SettingsButton({ state }: { state: AppState }) {
           <label className="check">
             <input type="checkbox" checked={state.devPanel} onChange={e => void api.setDevPanel(e.target.checked)} />{t("Developer tools")}</label>
           <span className="muted small">{t("Adds a panel with save snapshots and the raw values that changed, and shows how each entry is detected.")}</span>
-          <span className="muted small version">Hyrule Tracker v{state.version}</span>
+          <span className="muted small version">海拉鲁图鉴 v{state.version}</span>
         </div>
       )}
     </div>

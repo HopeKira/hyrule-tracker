@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile, unlink } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 // PNGs catalogued as Switch 2 remake sprites and models by Zelda Wiki.
@@ -135,14 +135,30 @@ const wiki = 'https://cdn.wikimg.net/en/zeldawiki/images/';
 const manifest = {};
 
 async function convert(png, file) {
+  // macOS: Homebrew's default ffmpeg has no libwebp encoder, and cwebp cannot read stdin.
+  // Write the PNG to a temp file, let cwebp convert it, then remove the temp file.
+  // -resize 128 0 keeps aspect ratio and caps width at 128, matching ffmpeg's min(128,iw) scale.
+  const useCwebp = process.platform === 'darwin';
+  if (useCwebp) {
+    const tmp = file + '.src.png';
+    await writeFile(tmp, png);
+    try {
+      await new Promise((resolve, reject) => {
+        const proc = spawn('cwebp', ['-quiet', '-resize', '128', '0', '-lossless', '-o', file, tmp], { stdio: ['ignore', 'ignore', 'inherit'] });
+        proc.once('error', reject);
+        proc.once('exit', code => code === 0 ? resolve() : reject(new Error(`cwebp exited with ${code} for ${file}`)));
+      });
+    } finally { await unlink(tmp).catch(() => {}); }
+    return;
+  }
   await new Promise((resolve, reject) => {
-    const ffmpeg = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-threads', '1', '-i', 'pipe:0',
+    const proc = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-threads', '1', '-i', 'pipe:0',
       '-vf', 'scale=\'min(128,iw)\':\'min(128,ih)\':force_original_aspect_ratio=decrease', '-an', '-c:v', 'libwebp',
       '-lossless', '1', '-threads', '1', '-y', file], { stdio: ['pipe', 'ignore', 'inherit'] });
-    ffmpeg.once('error', reject);
-    ffmpeg.once('exit', code => code === 0 ? resolve() : reject(new Error(`ffmpeg exited with ${code} for ${file}`)));
-    ffmpeg.stdin.on('error', reject);
-    ffmpeg.stdin.end(png);
+    proc.once('error', reject);
+    proc.once('exit', code => code === 0 ? resolve() : reject(new Error(`ffmpeg exited with ${code} for ${file}`)));
+    proc.stdin.on('error', reject);
+    proc.stdin.end(png);
   });
 }
 
@@ -151,9 +167,11 @@ async function importIcon([id, candidates]) {
     const filename = `OoTNS2_${name.replaceAll(' ', '_')}.png`;
     const hash = createHash('md5').update(filename).digest('hex');
     const source = name.startsWith('https://') ? name : `${wiki}${hash[0]}/${hash.slice(0, 2)}/${encodeURIComponent(filename)}`;
-    const response = await fetch(source, { signal: AbortSignal.timeout(20000) });
+    let response;
+    try { response = await fetch(source, { signal: AbortSignal.timeout(20000) }); }
+    catch (e) { console.warn(`Network error for ${id}: ${e.cause?.code || e.message}`); continue; }
     if (response.status === 404) continue;
-    if (!response.ok) throw new Error(`${response.status} for ${source}`);
+    if (!response.ok) { console.warn(`${response.status} for ${source} (skipping ${id})`); continue; }
     const png = Buffer.from(await response.arrayBuffer());
     if (png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') throw new Error(`Expected PNG at ${source}`);
     const file = `images/items/${id}.webp`;

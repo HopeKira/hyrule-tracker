@@ -119,7 +119,7 @@ function createMain() {
     width: b?.width ?? 1280, height: b?.height ?? 900, x: b?.x, y: b?.y,
     minWidth: 640, minHeight: 480,
     backgroundColor: '#0e0e0f',
-    title: 'Hyrule Tracker',
+    title: '海拉鲁图鉴',
     icon: path.join(appDir, 'build', 'icon.png'),
     autoHideMenuBar: true,
     webPreferences: { preload: path.join(appDir, 'dist-electron', 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
@@ -162,7 +162,7 @@ function createOverlay() {
     minWidth: 220, minHeight: 90,
     frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
     alwaysOnTop: true, skipTaskbar: true, resizable: true, focusable: !o.locked, show: false,
-    title: 'Hyrule Tracker overlay',
+    title: '海拉鲁图鉴 · 叠加层',
     webPreferences: { preload: path.join(appDir, 'dist-electron', 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   overlay.setAlwaysOnTop(true, 'screen-saver'); // stays above borderless-fullscreen games

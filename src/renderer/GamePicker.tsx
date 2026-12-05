@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { journalName, journalText, type Locale } from './i18n';
+import { journalName, journalText, t, type Locale } from './i18n';
 import { LanguageSwitch } from './LanguageFlags';
 import './game-picker.css';
 
@@ -14,7 +14,9 @@ const games = [
 export type Game = (typeof games)[number]['id'];
 export function gameTitle(game: Game) {
   const title = games.find(entry => entry.id === game)?.title ?? '';
-  return game === 'oot' ? title : journalName(game, title);
+  // OOT's name is a fixed English string; pass it through t() so the translated
+  // locale name (e.g. 时之笛 in zh-CN) shows instead, like BOTW/TOTK's journal names.
+  return game === 'oot' ? t(title) : journalName(game, title);
 }
 export const gameArtwork = (game: Game) => games.find(entry => entry.id === game)?.cover;
 const storageKey = 'hyrule-tracker:last-game';
@@ -54,7 +56,7 @@ export function GamePicker({ last, locale, onLanguage, onEnter }: GamePickerProp
       if (selected) onEnter(selected);
     }}>
       <div className="game-picker-brand">
-        <span><img src="./brand/icon.webp" alt="" width={36} height={36} />Hyrule Tracker</span>
+        <span><img src="./brand/icon.webp" alt="" width={36} height={36} />海拉鲁图鉴</span>
         <LanguageSwitch locale={locale} onChange={onLanguage} />
       </div>
       <h1>{journalText(['Escolha o jogo', 'Choose your game'])}</h1>

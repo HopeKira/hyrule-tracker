@@ -43,11 +43,11 @@
     "react-dom": "^19.3.1"
   },
   "main": "dist-electron/main.cjs",
-  "productName": "Hyrule Tracker",
+  "productName": "海拉鲁图鉴",
   "desktopName": "hyrule-tracker.desktop",
   "build": {
     "appId": "com.hyruletracker.desktop",
-    "productName": "Hyrule Tracker",
+    "productName": "海拉鲁图鉴",
     "directories": {
       "output": "release"
     },
@@ -103,7 +103,7 @@
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "shortcutName": "Hyrule Tracker",
+      "shortcutName": "海拉鲁图鉴",
       "artifactName": "Hyrule-Tracker-Setup-${version}.exe",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",

@@ -166,7 +166,7 @@ export function Sidebar({ page, onPage, state, game }: NavigationProps) {
   const connection = journalConnection(state, game);
   const listed = useNavPages(game);
   return <aside className="tracker-sidebar">
-    <div className="tracker-brand"><img className="brand-icon" src="./brand/icon.webp" alt="" /><div><strong>Hyrule Tracker</strong><small>{gameTitle(game)}</small></div></div>
+    <div className="tracker-brand"><img className="brand-icon" src="./brand/icon.webp" alt="" /><div><strong>海拉鲁图鉴</strong><small>{gameTitle(game)}</small></div></div>
     <button className={connection.connected ? 'sidebar-source connected' : 'sidebar-source'} title={connection.detail ?? t(connection.label)} onClick={() => onPage('settings')}>
       <span className="status-dot" aria-hidden="true" />
       <b>{connection.name}</b>

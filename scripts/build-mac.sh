@@ -19,9 +19,10 @@ if [ ! -d src/renderer/public/images/atlas ]; then
 fi
 [ -d src/renderer/public/images/reference ] || node scripts/fetch-reference-images.mjs
 if [ -z "$(ls src/renderer/public/images/items 2>/dev/null)" ]; then
-  # fetch-item-images.mjs writes WebP through ffmpeg; Homebrew's default ffmpeg is built without libwebp.
-  ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libwebp ||
-    { echo "fetch-item-images.mjs needs an ffmpeg with libwebp on PATH (check: ffmpeg -encoders | grep libwebp)." >&2; exit 1; }
+  # On macOS fetch-item-images.mjs uses the standalone cwebp tool (Homebrew's ffmpeg lacks libwebp).
+  # Accept either cwebp or an ffmpeg built with libwebp.
+  command -v cwebp >/dev/null 2>&1 || ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libwebp ||
+    { echo "fetch-item-images.mjs needs cwebp, or an ffmpeg with libwebp on PATH." >&2; exit 1; }
   node scripts/fetch-item-images.mjs
 fi
 

@@ -8,7 +8,7 @@ const output = 'src/renderer/public/images/reference';
 const pages = await Promise.all(categories.map(async group => {
   const page = new URL('/en-gb/' + group + '/', origin);
   const response = await fetch(page);
-  if (!response.ok) throw Error(String(response.status) + ' ' + page);
+  if (!response.ok) { console.warn('Skipping reference category ' + group + ': ' + response.status); return []; }
   const html = await response.text();
   return [...html.matchAll(/<a class="card"[^>]*href="([^"]+)"[^>]*>[\s\S]*?<img src="([^"]+)" alt="([^"]+)"[^>]*>[\s\S]*?<\/a>/g)]
     .filter(m => m[1].startsWith('/en-gb/' + group + '/') && m[2].startsWith('/img/'))

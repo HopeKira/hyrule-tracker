@@ -34,7 +34,9 @@ const OWN_FLAG = {
 };
 const holder = new Map([...keys.values()].flatMap(k => k.hex64.map(h => [h.toLowerCase(), k])));
 for (const [id, flag] of Object.entries(OWN_FLAG)) {
-  if (!holder.has(flag)) throw Error('No save key ' + flag + ' for ' + id);
+  // Upstream atlas data drifts: a flag may be missing from the live lichii-server hashes.
+  // Skip that one icon's key override instead of aborting the whole image import.
+  if (!holder.has(flag)) { console.warn('No save key ' + flag + ' for ' + id + ' (skipping)'); continue; }
   keys.set(id, holder.get(flag));
 }
 // Upstream pins the wetland grotto inside Lon Lon Ranch; it is in south-east Hyrule Field.
