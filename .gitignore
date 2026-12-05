@@ -16,12 +16,18 @@ data/local/
 # Build output
 node_modules/
 dist/
+dist.before-tauri-*/
 dist-electron/
 release/
 out/
 *.log
 .vite/
 coverage/
+
+# Tauri build output / generated resources
+src-tauri/target/
+src-tauri/binaries/sidecar.cjs
+src-tauri/gen/
 
 # Personal / third-party text: kept on your PC only
 docs/checklist-source.txt

@@ -20,9 +20,15 @@
     "dist:linux:publish": "node scripts/dist-linux.mjs --publish",
     "dist:decky": "node scripts/dist-decky.mjs",
     "dist:mac": "sh scripts/build-mac.sh",
-    "release": "node scripts/release.mjs"
+    "release": "node scripts/release.mjs",
+    "build:tauri-renderer": "node scripts/build-tauri.mjs",
+    "dev:tauri-renderer": "node scripts/build-tauri.mjs",
+    "tauri:dev": "npx tauri dev",
+    "tauri:build": "npx tauri build",
+    "tauri:build:debug": "npx tauri build --debug"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
@@ -36,6 +42,10 @@
     "vitest": "^3.2.7"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
+    "@tauri-apps/plugin-shell": "^2.6.0",
     "electron-updater": "^6.8.11",
     "koffi": "3.3.7",
     "qrcode-generator": "2.0.4",

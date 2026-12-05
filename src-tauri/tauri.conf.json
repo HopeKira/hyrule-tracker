@@ -1,0 +1,50 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "海拉鲁图鉴",
+  "version": "2.0.8",
+  "identifier": "com.hyruletracker.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev:tauri-renderer",
+    "devUrl": "http://localhost:5183",
+    "beforeBuildCommand": "npm run build:tauri-renderer",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "海拉鲁图鉴",
+        "width": 1280,
+        "height": 900,
+        "minWidth": 640,
+        "minHeight": 480,
+        "backgroundColor": "#0e0e0f",
+        "visible": false,
+        "decorations": true,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "capabilities": ["main-capability"]
+    },
+    "withGlobalTauri": true
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns"
+    ],
+    "resources": [
+      "../data",
+      "../dist",
+      "binaries/sidecar.cjs"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
+  }
+}
