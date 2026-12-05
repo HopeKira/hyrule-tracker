@@ -120,6 +120,10 @@ export interface Summary {
   doneA: number;
   totalA: number;
   area?: string;
+  /** Raw stage/detail key used by the map; kept separate from the display label. */
+  areaKey?: string;
+  /** "game-open" while the game process is running, otherwise "save-only". */
+  areaSource?: string;
   lastSavedMs?: number;
 }
 
@@ -252,7 +256,7 @@ export interface LanState {
  * doesn't match the latest save (title screen, other file) · live: in use
  */
 export interface LiveInfo {
-  status: 'off' | 'unavailable' | 'no-game' | 'searching' | 'waiting' | 'live';
+  status: 'off' | 'unavailable' | 'no-game' | 'searching' | 'waiting' | 'save' | 'live';
   detail?: string;
   /** Values for the detail's {placeholders} */
   detailValues?: Record<string, string | number>;

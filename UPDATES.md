@@ -166,5 +166,22 @@ git checkout -b fix <commit>  # 从它开新分支验证
   轮询并刷新位置/进度。显示的是"**最近一次存档的位置**"，不是实时内存位置。
 - 想要真正的实时跟随，只有三条路：① 给游戏 ad-hoc 重签名加 `get-task-allow`（会改游戏本体，
   每次更新要重签，有风险）；② 关 SIP（不推荐）；③ 等游戏提供 tracker API（目前没有监听端口）。
-- 上游的 `available`（当前可做）、`companion`（统计）、`atlasStatus`（图集勾选）仍留空——
-  这些对"看进度"非必需，且移植需 2281+ 行逻辑，将来真需要再补。
+- 上游的 `available`（当前可做）、`companion`（统计）仍留空——这些对"看进度"非必需，
+  且移植需 2281+ 行逻辑，将来真需要再补。
+
+---
+
+## 七、地图勾选状态与关游戏显示（2026-12-05 再修）
+
+- **`atlasStatus` 已补回**：`scripts/export-core-data.mjs` 现在同时导出
+  `data/atlas-links.rust.json`（沿用上游 `linkAtlas` + `joinMarkerFlags`），Rust 每次刷新存档
+  都按 184 个 marker 计算 `done/todo/unknown`，并输出 `atlasManual` / `atlasLinks`。
+  这样大地图的完成数与进入区域后的标记状态来自同一份判定。
+- **`area_from` 修正**：`progress.sav` 的 LOCATION_KEY 列表第一项就是细分场景
+  （如 `["TimeTemple","","",""]`），旧移植错误地跳过第一项，导致时之神殿显示成 Market。
+- **`caption_detail` 加固**：caption 里可能有无关短字符串，现在优先选已知场景名。
+- **游戏关闭不再冒充当前位置**：只用进程检查（`pgrep OcarinaOfTime`，不读内存）设置
+  `summary.areaSource`。关闭时总览标注"游戏未运行 · 上次存档"，地图不跟随旧存档 pin。
+- **内存事实**：去掉 Node sidecar 减少了进程和崩溃点，但 Tauri/WKWebView 仍有主进程 +
+  WebContent + GPU + Networking；实测启动约 110–250MB，取决于页面和图片缓存。要真正压到
+  几十 MB 必须换成原生 AppKit/Swift UI，不是后端换 Rust 能解决的。

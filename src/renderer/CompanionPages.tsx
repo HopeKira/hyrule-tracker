@@ -112,6 +112,7 @@ function liveTracking(state: AppState, player: Pick<PlayerState, 'source'> | und
   if (player?.source === 'live') return { tone: 'on', label: 'Rastreio ao vivo', detail: t('Link no mapa em tempo real') };
   if (live.status === 'unavailable') return { tone: 'off', label: 'Rastreio ao vivo indisponível', detail: live.detail ? tv(live.detail, live.detailValues) : undefined };
   if (live.status === 'off' || live.status === 'no-game') return { tone: 'wait', label: 'Ao vivo: aguardando o jogo', detail: live.detail ? tv(live.detail, live.detailValues) : t('Abra o jogo para o rastreio ao vivo começar.') };
+  if (live.status === 'save') return { tone: 'wait', label: 'Acompanhando saves', detail: t('Acompanhando o último save') };
   return { tone: 'wait', label: 'Ao vivo: procurando o Link', detail: live.detail ? tv(live.detail, live.detailValues) : t('Carregue seu arquivo no jogo.') };
 }
 
@@ -476,7 +477,7 @@ function Overview({ state, onPage, onScan, scanning }: { state: AppState; onPage
       progress={{ value: s.percent, display: value(s.percent), label: t('Progresso do checklist') }}
       description={s.doneA + ' ' + t('de') + ' ' + s.totalA + ' ' + t('objetivos concluídos')}
       action={<button className="action primary" onClick={() => onPage('checklist')}>{t('Abrir checklist')}</button>}
-      place={<>{s.area ? t(s.area) : sourceName(state)}<small>{s.lastSavedMs ? date(s.lastSavedMs) : t('Último save')}</small></>} />
+      place={<>{s.area ? t(s.area) : sourceName(state)}{s.areaSource === 'save-only' && <span className="area-source-note"> · {t('Game closed · saved location')}</span>}<small>{s.lastSavedMs ? date(s.lastSavedMs) : t('Último save')}</small></>} />
     <JourneyMetrics label={t('Resumo da partida')} metrics={metrics.map(m => ({
       label: t(m.label), icon: <GameItemIcon id={m.icon} size={25} />,
       value: 'text' in m ? m.text : value(m.count), max: m.max, detail: m.detail,
@@ -873,7 +874,8 @@ export function HyruleMap({ state, focus, onShowInChecklist }: { state: AppState
   const catsShown = crowded ? crowdSide === 'cats' : catsOpen;
   const openSide = (open: boolean) => crowded ? setCrowdSide(open ? 'panel' : undefined) : setPanelOpen(open);
   const openCats = (open: boolean) => crowded ? setCrowdSide(open ? 'cats' : undefined) : setCatsOpen(open);
-  const inGame = (player && atlasStages[player.placeId]) || findRegion(state.summary?.area?.replace(/ \(.+\)$/, '') ?? '');
+  const gameOpen = state.summary?.areaSource === 'game-open';
+  const inGame = gameOpen ? ((player && atlasStages[player.placeId]) || findRegion(state.summary?.areaKey ?? state.summary?.area?.replace(/ \(.+\)$/, '') ?? '')) : undefined;
   const selected = follow && inGame ? inGame : picked;
   const inRegion = selected !== '';
   const seen = new Set([...(state.companion?.visited ?? []), ...(inGame ? [inGame] : [])]);

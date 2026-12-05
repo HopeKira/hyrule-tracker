@@ -15,6 +15,28 @@ pub const LOCATION_KEY: u32 = 0xc458f1eb;
 const CAPTION_POSITION: u32 = 0x8b26618e;
 const CAPTION_YAW: u32 = 0xaccbda17;
 
+/// Whether the OoT game process is open. This is only a process check: it does
+/// not read game memory and does not need task_for_pid / extra entitlements.
+pub fn game_running() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        // The installed MacNativeGames build has this bundle path; the exact
+        // executable name also covers a copy launched from another location.
+        for args in [
+            ["-f", "/Applications/Ocarina of Time.app/Contents/MacOS/OcarinaOfTime"],
+            ["-x", "OcarinaOfTime"],
+        ] {
+            if let Ok(out) = Command::new("/usr/bin/pgrep").args(args).output() {
+                if out.status.success() && !out.stdout.is_empty() { return true; }
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "macos"))]
+    { false }
+}
+
 /// "WaterTemple" -> "Water Temple"; "Market_Child" -> "Market (child)".
 pub fn pretty_area(s: &str) -> String {
     let (base, age) = if let Some(b) = s.strip_suffix("_Child") { (b, Some("child")) }
@@ -34,7 +56,9 @@ pub fn pretty_area(s: &str) -> String {
 
 /// stage + location list -> raw area string (mirrors areaFrom in live.ts).
 pub fn area_from(stage: &str, list: &[String]) -> String {
-    let inner: Vec<&String> = list.iter().skip(1)
+    // progress.sav's location list starts with the detailed scene itself
+    // (e.g. ["TimeTemple", "", "", ""]), not with a header to skip.
+    let inner: Vec<&String> = list.iter()
         .filter(|x| !x.is_empty() && !x.starts_with('\\'))
         .collect();
     if let Some(last) = inner.last() {
@@ -152,7 +176,13 @@ pub fn caption_area(caption: &Path) -> Option<String> {
 /// Prefers a bare known location name over the stage string that contains '/'.
 pub fn caption_detail(caption: &Path) -> Option<String> {
     let strs = caption_strings(caption);
-    strs.iter().find(|s| !s.contains('/') && !s.is_empty() && !s.starts_with('\\')).cloned()
+    let bare = |s: &&String| !s.contains('/') && !s.is_empty() && !s.starts_with('\\');
+    // caption.sav can contain unrelated short strings. Prefer a known scene
+    // name so "TimeTemple" wins over noise before it.
+    strs.iter().filter(bare)
+        .find(|s| place_id_for_scene(s).is_some())
+        .or_else(|| strs.iter().find(bare))
+        .cloned()
 }
 
 /// Read link's saved position + yaw from caption.sav.
@@ -192,4 +222,24 @@ pub fn player_from_scene(scene: &str, atlases: &HashMap<String, Json>) -> Option
         "pos": { "x": 0, "y": 0, "z": 0 },
         "scene": scene,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_stage_and_location_from_real_save() {
+        let Ok(home) = std::env::var("HOME") else { return };
+        let path = std::path::Path::new(&home)
+            .join("Library/Application Support/MacNativeGames/OcarinaOfTime/profile/save")
+            .join("3881f0cbe27db3b37db8791fcb9213ab/slot_03/progress.sav");
+        if !path.exists() { return; }
+        let (stage, loc) = stage_and_location(&path);
+        assert_eq!(stage.as_deref(), Some("Market_Child"));
+        assert!(loc.iter().any(|s| s == "TimeTemple"));
+        let raw = stage.as_deref().map(|st| area_from(st, &loc));
+        assert_eq!(raw.as_deref(), Some("Market_Child/TimeTemple"));
+        assert_eq!(raw.as_deref().map(|a| a.rsplit('/').next().unwrap_or(a)), Some("TimeTemple"));
+    }
 }
