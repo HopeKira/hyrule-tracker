@@ -117,25 +117,47 @@ pub fn list_slots(user_dir: &Path) -> Vec<Slot> {
 }
 
 /// Read the in-game save time from caption.sav's record table (a few known key hashes).
+/// Mirrors readSaveTime in saves.ts: the six fields are year/month/day/hour/minute/second.
 const TIME_FIELDS: &[u32] = &[0x9811a3f7, 0xdfd840d3, 0xbd46f485, 0x23f3d75e, 0x27853bf7, 0x5ee50bed];
+const MAGIC: u32 = 0x01020304;
+
+/// Days from civil date to Unix epoch (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = m + if m > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
 fn read_save_time(caption: &Path) -> Option<u128> {
     let bytes = fs::read(caption).ok()?;
-    if bytes.len() < 0x28 { return None; }
-    let data_start = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
-    if data_start > bytes.len() { return None; }
-    let mut type_id = 0usize;
+    if bytes.len() < 0x2a0 { return None; }
+    let magic = u32::from_le_bytes(bytes[0..4].try_into().ok()?);
+    let table_len = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
+    if magic != MAGIC || table_len != 0x2a0 { return None; }
+    let mut values = std::collections::HashMap::new();
     let mut o = 0x28;
-    while o + 8 <= data_start {
+    while o + 8 <= table_len {
         let hash = u32::from_le_bytes(bytes[o..o+4].try_into().ok()?);
         let value = u32::from_le_bytes(bytes[o+4..o+8].try_into().ok()?);
-        if hash == 0 { type_id = value as usize; o += 8; continue; }
-        // Int records are type 2; their value is inline.
-        if type_id == 2 && TIME_FIELDS.contains(&hash) {
-            return Some((value as i32 as i64).max(0) as u128);
-        }
+        values.insert(hash, value as i64);
         o += 8;
     }
-    None
+    let year = *values.get(&TIME_FIELDS[0])?;
+    let month = *values.get(&TIME_FIELDS[1])?;
+    let day = *values.get(&TIME_FIELDS[2])?;
+    let hour = *values.get(&TIME_FIELDS[3])?;
+    let minute = *values.get(&TIME_FIELDS[4])?;
+    let sec = values.get(&TIME_FIELDS[5]).copied().unwrap_or(0);
+    if !(1980..=2107).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day)
+        || hour > 23 || minute > 59 || sec > 59 { return None; }
+    let days = days_from_civil(year, month, day);
+    let millis = (days * 86400 + hour * 3600 + minute * 60 + sec) * 1000;
+    if millis < 0 { return None; }
+    Some(millis as u128)
 }
 
 pub fn most_recent_slot(slots: &[Slot]) -> Option<&Slot> {

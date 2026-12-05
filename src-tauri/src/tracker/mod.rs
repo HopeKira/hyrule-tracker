@@ -7,6 +7,7 @@ pub mod detect;
 pub mod murmur3;
 pub mod calc;
 pub mod state;
+pub mod location;
 
 pub use parser::{GameDataFile, parse_game_data};
 pub use detect::{evaluate, read_value, evaluate_counter, Rule, CounterRule, State};

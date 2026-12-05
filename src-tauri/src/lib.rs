@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindowBuilder};
 
 use tracker::calc::{Checklist, Mapping};
 use tracker::state::{compute_state, discover_save_dir, list_slots, most_recent_slot, Slot};
+use tracker::location::{pretty_area, area_from, regions_for_area, stage_and_location, caption_area, caption_detail, player_from_scene};
 
 fn resource_dir(app: &AppHandle) -> PathBuf {
     let base = app.path().resource_dir().expect("resource dir");
@@ -38,6 +39,10 @@ pub struct Core {
     pub manual: std::collections::HashSet<String>,
     pub app_dir: PathBuf,
     pub data_dir: PathBuf,
+    pub atlas_places: std::collections::HashMap<String, Value>,
+    pub all_regions: Vec<String>,
+    pub placements: Value,
+    pub world_markers: Value,
 }
 
 impl Core {
@@ -68,7 +73,7 @@ impl Core {
         let slots = list_slots(&dir);
         let slot = most_recent_slot(&slots).cloned();
         self.apply_manual();
-        let (categories, summary) = match &slot {
+        let (categories, mut summary) = match &slot {
             Some(s) => compute_state(&s.progress, &self.checklist, &self.mapping, &self.manual)?,
             None => {
                 self.state["status"] = json!("no-slots");
@@ -76,9 +81,64 @@ impl Core {
                 return Ok(());
             }
         };
+
+        // ---- Current area / player (save-connected path; no live memory read) ----
+        // The stage in progress.sav is authoritative; caption.sav's area is the
+        // "where you saved" fallback. areaFrom appends the last real location-list
+        // entry (e.g. Lake Hylia inside Hyrule Field), exactly like Node's controller.
+        let raw_area: Option<String> = slot.as_ref().and_then(|s| {
+            let (stage, loc) = stage_and_location(&s.progress);
+            let base = stage.clone().or_else(|| caption_area(&s.caption).map(|a| a.rsplit('/').next().unwrap_or(&a).to_string()));
+            base.map(|st| {
+                // Prefer the location list in progress.sav (Node's areaFrom); when it's
+                // empty, use the detailed location in caption.sav (e.g. "TimeTemple"
+                // inside the Market stage). Both give "Stage/Detail" -> prettyArea.
+                let from_list = area_from(&st, &loc);
+                if from_list.contains('/') { return from_list; }
+                if let Some(detail) = caption_detail(&s.caption) {
+                    if detail != st { return format!("{}/{}", st, detail); }
+                }
+                from_list
+            })
+        });
+        let base_area = raw_area.as_deref().map(|a| a.rsplit('/').next().unwrap_or(a).to_string());
+        let area_regions = regions_for_area(raw_area.as_deref(), &self.all_regions);
+        if let Some(a) = &base_area {
+            // age suffix: a place inside a stage inherits the stage's _Adult/_Child
+            let age = raw_area.as_deref().and_then(|r| {
+                if r.contains('/') {
+                    stage_and_location(&slot.as_ref().unwrap().progress).0
+                        .and_then(|st| st.strip_suffix("_Adult").map(|_| "adult").or_else(|| st.strip_suffix("_Child").map(|_| "child")))
+                } else { None }
+            }).unwrap_or("");
+            let label = if age.is_empty() { pretty_area(a) } else { format!("{} ({})", pretty_area(a), age) };
+            summary["area"] = json!(label);
+        } else {
+            summary["area"] = Value::Null;
+        }
+        if let Some(s) = &slot {
+            summary["lastSavedMs"] = json!(s.saved_at_ms.unwrap_or(s.mtime_ms) as u64);
+        }
+
+        // Save-position marker on the atlas (place id from scene; pin as world pos).
+        // Try the detailed location first (TimeTemple -> city), then the stage.
+        let player = slot.as_ref().and_then(|s| {
+            let (stage, _) = stage_and_location(&s.progress);
+            let detail = caption_detail(&s.caption);
+            detail.as_deref().and_then(|d| player_from_scene(d, &self.atlas_places))
+                .or_else(|| stage.as_deref().and_then(|st| player_from_scene(st, &self.atlas_places)))
+        });
+        self.state["player"] = json!(player);
+        self.state["areaRegions"] = json!(area_regions);
+
+        // slot list: each slot's saved area (caption is the per-slot "where you saved").
         let slot_summaries: Vec<Value> = slots.iter().map(|s: &Slot| json!({
             "name": s.name,
             "mtimeMs": s.saved_at_ms.unwrap_or(s.mtime_ms) as u64,
+            "area": caption_area(&s.caption).and_then(|a| {
+                let base = a.rsplit('/').next().unwrap_or(&a).to_string();
+                if base.is_empty() { None } else { Some(pretty_area(&base)) }
+            }),
         })).collect();
         self.state["status"] = json!("ok");
         self.state["saveDir"] = json!(dir.to_string_lossy());
@@ -99,11 +159,17 @@ impl Core {
     pub fn base_state(&self) -> Value {
         let o = self.settings.get("overlay").cloned().unwrap_or(json!({}));
         let hk = self.settings.get("hotkeys").cloned().unwrap_or(json!({}));
+        let snapshots: Vec<Value> = fs::read_dir(user_data_dir().join("snapshots")).ok()
+            .map(|rd| rd.flatten().filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".sav") { Some(json!({ "file": name, "label": name.trim_end_matches(".sav") })) } else { None }
+            }).collect()).unwrap_or_default();
         json!({
             "status": "loading", "slots": [], "profiles": [], "slotMode": "recent",
-            "categories": [], "snapshots": [], "toasts": [], "easterEggs": [],
+            "categories": [], "snapshots": snapshots, "toasts": [], "easterEggs": [],
             "areaRegions": [], "available": [], "canBeAdult": false,
             "identify": [], "learnedCount": 0,
+            "player": null, "summary": { "area": null },
             "devPanel": false, "version": env!("CARGO_PKG_VERSION"),
             "overlay": {
                 "visible": false,
@@ -119,7 +185,8 @@ impl Core {
             "live": { "status": "off", "using": false },
             "changeLog": { "enabled": true, "dir": user_data_dir().join("logs").to_string_lossy() },
             "lan": { "enabled": false, "port": 5184, "urls": [] },
-            "placements": {}, "worldMarkers": {}, "atlasStatus": {}, "atlasManual": {}, "atlasLinks": {},
+            "placements": self.placements.clone(), "worldMarkers": self.world_markers.clone(),
+            "atlasStatus": {}, "atlasManual": {}, "atlasLinks": {},
         })
     }
 
@@ -143,10 +210,45 @@ fn load_core(app_dir: &PathBuf) -> Result<Core, String> {
         .map_err(|e| format!("mapping: {}", e))?).map_err(|e| format!("mapping json: {}", e))?;
     let save_dir = settings.get("saveDir").and_then(|v| v.as_str());
     let user_dir = discover_save_dir(save_dir);
+    // atlas places (for the save-position marker) and all checklist regions
+    // (for area -> region matching). Both are optional: empty is safe.
+    let atlas_places: std::collections::HashMap<String, Value> = fs::read(app_dir.join("data/atlas.json"))
+        .ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v.get("places").cloned())
+        .and_then(|p| p.as_array().cloned())
+        .map(|arr| arr.into_iter().filter_map(|x| {
+            let id = x.get("id")?.as_str()?.to_string();
+            Some((id, x))
+        }).collect()).unwrap_or_default();
+    let all_regions: Vec<String> = {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for cat in &checklist.categories {
+            for it in &cat.items {
+                if let Some(ch) = &it.chapter {
+                    if seen.insert(ch.clone()) { out.push(ch.clone()); }
+                }
+            }
+        }
+        out
+    };
+    // placements (chests/notes/scarecrows/grottos) and world markers power the
+    // companion map. They're static data the renderer reads directly.
+    let companion: Value = fs::read(app_dir.join("data/companion.json"))
+        .ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));
+    let placements = json!({
+        "chests": companion.get("chests").cloned().unwrap_or_else(|| json!([])),
+        "fairy_thoughts": companion.get("notes").cloned().unwrap_or_else(|| json!([])),
+        "scarecrow_spots": companion.get("scarecrows").cloned().unwrap_or_else(|| json!([])),
+        "grottos": companion.get("grottos").cloned().unwrap_or_else(|| json!([])),
+    });
+    let world_markers: Value = fs::read(app_dir.join("data/world-markers.json"))
+        .ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));
     let mut core = Core {
         checklist, mapping, settings, state: Value::Null, user_dir,
         active_slot: None, manual: std::collections::HashSet::new(),
         app_dir: app_dir.clone(), data_dir: app_dir.join("data"),
+        atlas_places, all_regions, placements, world_markers,
     };
     core.state = core.base_state();
     let _ = core.refresh();
@@ -233,8 +335,11 @@ pub fn run() {
                     "status": core.state.get("status"),
                     "saveDir": core.state.get("saveDir"),
                     "slots": core.state.get("slots").and_then(|v| v.as_array()).map(|a| a.len()),
+                    "slotDetails": core.state.get("slots"),
                     "categories": core.state.get("categories").and_then(|v| v.as_array()).map(|a| a.len()),
                     "summary": core.state.get("summary"),
+                    "player": core.state.get("player"),
+                    "areaRegions": core.state.get("areaRegions"),
                 });
                 let _ = fs::write(user_data_dir().join("startup-state.json"), serde_json::to_string_pretty(&diag).unwrap_or_default());
             }
